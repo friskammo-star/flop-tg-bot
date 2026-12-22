@@ -1,0 +1,36 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Wallets, keys, journals & runtime state
+flop-wallet-*.json
+wallet-backup-*.json
+journal-*.json
+lock-*.json
+bot-settings.json
+github-miners.json
+miner-cooldown.json
+miner-minimums.json
+flopscan-cache.json
+update-check.json
+*.tmp
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Logs & PM2
+logs/
+*.log
+.pm2/
+dump.pm2
+
+# Archives & OS files
+*.tar.gz
+*.zip
+.DS_Store
+Thumbs.db

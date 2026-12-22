@@ -1,0 +1,375 @@
+// src/bot.mjs: Entry point for FLOP Agent Telegram Bot (grammY long polling).
+// Uses HTML parse_mode everywhere so underscores (G_n, addresses, hashes) never break messages.
+import { Bot, InputFile, InlineKeyboard } from "grammy";
+import { loadDotEnv, createSettingsStore, loadActiveWallet, getStateDir } from "./config.mjs";
+import { ChainHub } from "./chain.mjs";
+import { WorkerManager } from "./workers.mjs";
+import { rankLiveMiners } from "./scanner.mjs";
+import {
+  escHtml,
+  renderMainMenu,
+  renderClaimMenu,
+  renderSpendMenu,
+  renderStatusMenu,
+  renderMinersMenu,
+  renderRecoverMenu,
+  renderWorkersMenu,
+  renderBackupMenu,
+  renderSettingsMenu,
+  nextRpc,
+} from "./menus.mjs";
+
+loadDotEnv();
+if (process.env.FLOP_RPC_TIMEOUT_MS === undefined) process.env.FLOP_RPC_TIMEOUT_MS = "60000";
+
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+const OWNER_ID = Number.parseInt(process.env.OWNER_TELEGRAM_ID ?? "", 10);
+
+if (!BOT_TOKEN) {
+  console.error("ERROR: TELEGRAM_BOT_TOKEN is missing. Set it in environment or /home/antigravity/flop-tg-bot/.env");
+  process.exit(1);
+}
+if (!Number.isInteger(OWNER_ID) || OWNER_ID <= 0) {
+  console.error("ERROR: OWNER_TELEGRAM_ID is missing or invalid. Set your numeric Telegram user ID.");
+  process.exit(1);
+}
+
+const stateDir = getStateDir();
+const settings = createSettingsStore(stateDir);
+const wallet = await loadActiveWallet(stateDir);
+const chain = new ChainHub(wallet, settings, stateDir);
+chain.acquireLock();
+const wm = new WorkerManager(chain, settings);
+const bot = new Bot(BOT_TOKEN);
+
+// Strict owner-only whitelist middleware: silently drop unauthorized users
+bot.use(async (ctx, next) => {
+  if (ctx.from?.id !== OWNER_ID) return;
+  const tag = ctx.callbackQuery?.data ?? ctx.message?.text?.slice(0, 32) ?? "update";
+  console.log(`[TG] ${tag}`);
+  return next();
+});
+
+bot.catch((err) => {
+  console.error("[BOT ERROR]", err.error?.message ?? err.error ?? err);
+});
+
+let pendingInputField = null;
+const liveMessages = new Map(); // workerId -> { messageId, lastEditAt, timer }
+
+async function sendAlert(text) {
+  try {
+    await bot.api.sendMessage(OWNER_ID, text, { parse_mode: "HTML" });
+  } catch (e) {
+    console.error("sendAlert HTML failed:", e?.message ?? e);
+    try {
+      await bot.api.sendMessage(OWNER_ID, text.replace(/<[^>]+>/g, ""));
+    } catch (e2) {
+      console.error("sendAlert plain fallback failed:", e2?.message ?? e2);
+    }
+  }
+}
+
+wm.on("alert", ({ text }) => {
+  sendAlert(text);
+});
+
+function formatLiveWorker(snap) {
+  const lines = [
+    `📺 <b>Live Status: ${escHtml(snap.label)}</b>`,
+    `State: <b>${snap.running ? "🟢 RUNNING" : "⚪ IDLE"}</b> (${escHtml(snap.status)})`,
+    snap.detail ? `Detail: ${escHtml(snap.detail)}` : "",
+    "",
+    `<pre>${escHtml(snap.logs.length > 0 ? snap.logs.slice(-8).join("\n") : "(belum ada log)")}</pre>`,
+    `Update: ${new Date().toISOString().slice(11, 19)} UTC`,
+  ].filter((l) => l !== "");
+  return lines.join("\n");
+}
+
+function scheduleLiveEdit(workerId) {
+  const entry = liveMessages.get(workerId);
+  if (!entry || entry.timer) return;
+  const elapsed = Date.now() - entry.lastEditAt;
+  const delay = Math.max(2500, 4000 - elapsed);
+  entry.timer = setTimeout(async () => {
+    entry.timer = null;
+    const snap = wm.getWorkerSnapshot(workerId);
+    if (!snap) return;
+    try {
+      await bot.api.editMessageText(OWNER_ID, entry.messageId, formatLiveWorker(snap), {
+        parse_mode: "HTML",
+        reply_markup: new InlineKeyboard().text("🔄 Refresh", `live:${workerId}`).text("⬅️ Menu", "menu:workers"),
+      });
+      entry.lastEditAt = Date.now();
+    } catch (e) {
+      if (/message to edit not found/i.test(String(e?.message ?? ""))) {
+        liveMessages.delete(workerId);
+      }
+    }
+  }, delay);
+  entry.timer.unref?.();
+}
+
+wm.on("status", (workerId) => {
+  scheduleLiveEdit(workerId);
+});
+
+async function safeEdit(ctx, payload) {
+  try {
+    await ctx.editMessageText(payload.text, {
+      parse_mode: "HTML",
+      reply_markup: payload.reply_markup,
+    });
+  } catch (e) {
+    if (/message is not modified/i.test(String(e?.message ?? ""))) return;
+    console.error("safeEdit failed:", e?.message ?? e);
+    try {
+      await ctx.reply(payload.text, {
+        parse_mode: "HTML",
+        reply_markup: payload.reply_markup,
+      });
+    } catch (e2) {
+      console.error("safeEdit reply fallback failed:", e2?.message ?? e2);
+      await ctx.reply(payload.text.replace(/<[^>]+>/g, ""), { reply_markup: payload.reply_markup }).catch(() => {});
+    }
+  }
+}
+
+bot.command(["start", "menu"], async (ctx) => {
+  pendingInputField = null;
+  const sum = chain.journal.getSummary(settings.get().lastGrantAt);
+  const payload = renderMainMenu(wallet, wm.getAllSnapshots(), sum);
+  await ctx.reply(payload.text, { parse_mode: "HTML", reply_markup: payload.reply_markup });
+});
+
+bot.command("status", async (ctx) => {
+  const payload = await renderStatusMenu(wm, settings.get());
+  await ctx.reply(payload.text, { parse_mode: "HTML", reply_markup: payload.reply_markup });
+});
+
+bot.on("callback_query:data", async (ctx) => {
+  const data = ctx.callbackQuery.data;
+  await ctx.answerCallbackQuery().catch(() => {});
+  const s = settings.get();
+
+  try {
+    if (data === "menu:main") {
+      pendingInputField = null;
+      const sum = chain.journal.getSummary(s.lastGrantAt);
+      return safeEdit(ctx, renderMainMenu(wallet, wm.getAllSnapshots(), sum));
+    }
+    if (data === "menu:claim") return safeEdit(ctx, renderClaimMenu(wm, s));
+    if (data === "menu:spend") return safeEdit(ctx, renderSpendMenu(wm, s));
+    if (data === "menu:status") return safeEdit(ctx, await renderStatusMenu(wm, s));
+    if (data === "menu:miners") return safeEdit(ctx, renderMinersMenu(wm));
+    if (data === "menu:recover") return safeEdit(ctx, renderRecoverMenu(wm, s));
+    if (data === "menu:workers") return safeEdit(ctx, renderWorkersMenu(wm, s));
+    if (data === "menu:backup") return safeEdit(ctx, renderBackupMenu(wallet));
+    if (data === "menu:settings") return safeEdit(ctx, renderSettingsMenu(s));
+
+    // Claim actions
+    if (data === "claim:single") {
+      wm.startClaimWorker({ infinite: false });
+      return safeEdit(ctx, renderClaimMenu(wm, s));
+    }
+    if (data === "claim:infinite") {
+      wm.startClaimWorker({ infinite: true });
+      return safeEdit(ctx, renderClaimMenu(wm, s));
+    }
+    if (data === "claim:stop") {
+      wm.stopWorker("claim");
+      return safeEdit(ctx, renderClaimMenu(wm, s));
+    }
+
+    // Spend actions
+    if (data.startsWith("spend:")) {
+      const [, mode, countStr] = data.split(":");
+      if (mode === "stop") {
+        wm.stopWorker("spend");
+      } else {
+        wm.startSpendPool({ mode, sessions: Number(countStr) || 1 });
+      }
+      return safeEdit(ctx, renderSpendMenu(wm, settings.get()));
+    }
+
+    // Miners actions
+    if (data === "miners:scrape") {
+      await ctx.editMessageText("🌐 Scraping GitHub HTML issues...", { parse_mode: "HTML" }).catch(() => {});
+      await wm.runScanOnce();
+      return safeEdit(ctx, renderMinersMenu(wm));
+    }
+    if (data === "miners:rank") {
+      await ctx.editMessageText("🔍 Checking live miners (proof + capacity + FLOPScan)...", { parse_mode: "HTML" }).catch(() => {});
+      const ranked = await rankLiveMiners(chain);
+      wm.lastRanked = { at: new Date().toISOString(), ok: ranked.ok, skipped: ranked.skipped };
+      return safeEdit(ctx, renderMinersMenu(wm));
+    }
+    if (data === "miners:toggle") {
+      if (wm.workers.scanner.running) {
+        wm.stopWorker("scanner");
+        settings.update({ autoScanEnabled: false });
+      } else {
+        wm.startScannerWorker();
+        settings.update({ autoScanEnabled: true });
+      }
+      return safeEdit(ctx, renderMinersMenu(wm));
+    }
+
+    // Recover actions
+    if (data === "recover:now") {
+      await wm.runRecoverOnce({ send: true });
+      return safeEdit(ctx, renderRecoverMenu(wm, settings.get()));
+    }
+    if (data === "recover:toggle") {
+      if (wm.workers.recover.running) {
+        wm.stopWorker("recover");
+        settings.update({ autoRecoverEnabled: false });
+      } else {
+        wm.startRecoverWorker();
+        settings.update({ autoRecoverEnabled: true });
+      }
+      return safeEdit(ctx, renderRecoverMenu(wm, settings.get()));
+    }
+
+    // Workers / Auto-Pilot actions
+    if (data === "worker:autopilot") {
+      if (wm.workers.autopilot.running) wm.stopWorker("autopilot");
+      else wm.startAutopilot();
+      return safeEdit(ctx, renderWorkersMenu(wm, settings.get()));
+    }
+    if (data === "worker:stopall") {
+      wm.stopAll();
+      return safeEdit(ctx, renderWorkersMenu(wm, settings.get()));
+    }
+    if (data.startsWith("worker:par:")) {
+      const delta = Number(data.split(":")[2]);
+      const next = settings.update({ parallelWorkers: s.parallelWorkers + delta });
+      return safeEdit(ctx, renderWorkersMenu(wm, next));
+    }
+
+    // Live edited status message
+    if (data.startsWith("live:")) {
+      const workerId = data.split(":")[1];
+      const snap = wm.getWorkerSnapshot(workerId);
+      if (!snap) return;
+      const sent = await ctx.reply(formatLiveWorker(snap), {
+        parse_mode: "HTML",
+        reply_markup: new InlineKeyboard().text("🔄 Refresh", `live:${workerId}`).text("⬅️ Menu", "menu:workers"),
+      });
+      liveMessages.set(workerId, { messageId: sent.message_id, lastEditAt: Date.now(), timer: null });
+      return;
+    }
+
+    // Logs viewer
+    if (data.startsWith("log:")) {
+      const workerId = data.split(":")[1];
+      const snap = wm.getWorkerSnapshot(workerId);
+      if (!snap) return;
+      const text = snap.logs.length > 0 ? snap.logs.slice(-20).join("\n") : "(kosong)";
+      return safeEdit(ctx, {
+        text: `📜 <b>Log ${escHtml(snap.label)}</b>\n<pre>${escHtml(text.slice(-3500))}</pre>`,
+        reply_markup: new InlineKeyboard().text("🔄 Refresh", `log:${workerId}`).text("⬅️ Workers", "menu:workers"),
+      });
+    }
+
+    // Backup actions (2-step confirm + 60s auto-delete for mnemonic/password)
+    if (data === "backup:keystore") {
+      await ctx.replyWithDocument(new InputFile(wallet.keystorePath), {
+        caption: `🔐 Keystore terenkripsi untuk <code>${escHtml(wallet.address)}</code> (tanpa password).`,
+        parse_mode: "HTML",
+      });
+      return;
+    }
+    if (data === "backup:secrets:ask") {
+      return safeEdit(ctx, {
+        text: "⚠️ <b>Konfirmasi Langkah 2</b>\nKamu akan menampilkan <b>mnemonic &amp; password plaintext</b> di chat ini.\nPesan akan <b>otomatis dihapus dalam 60 detik</b>.\nYakin lanjut?",
+        reply_markup: new InlineKeyboard()
+          .text("✅ Ya, tampilkan 60s", "backup:secrets:confirm")
+          .text("❌ Batal", "menu:backup"),
+      });
+    }
+    if (data === "backup:secrets:confirm") {
+      const secrets = wallet.readSecrets();
+      if (!secrets) {
+        return ctx.reply("File backup mnemonic/password tidak ditemukan di VM ini.");
+      }
+      const msg = await ctx.reply(
+        `🔐 <b>RAHASIA WALLET (hapus otomatis 60s)</b>\nAddress: <code>${escHtml(secrets.address)}</code>\nMnemonic: <code>${escHtml(secrets.mnemonic)}</code>\nPassword: <code>${escHtml(secrets.password)}</code>`,
+        { parse_mode: "HTML" }
+      );
+      setTimeout(() => {
+        bot.api.deleteMessage(OWNER_ID, msg.message_id).catch(() => {});
+      }, 60000).unref?.();
+      return safeEdit(ctx, renderBackupMenu(wallet));
+    }
+
+    // Settings quick toggles
+    if (data === "set:toggleFee") {
+      const next = settings.update({ maxFeeMultiplier: s.maxFeeMultiplier === 50 ? 100 : 50 });
+      return safeEdit(ctx, renderSettingsMenu(next));
+    }
+    if (data === "set:cycleMode") {
+      const order = ["short", "csv", "long"];
+      const next = settings.update({ defaultSpendMode: order[(order.indexOf(s.defaultSpendMode) + 1) % order.length] });
+      return safeEdit(ctx, renderSettingsMenu(next));
+    }
+    if (data === "set:cycleRpc") {
+      const next = settings.update({ rpc: nextRpc(s.rpc) });
+      await chain.disconnect();
+      return safeEdit(ctx, renderSettingsMenu(next));
+    }
+    if (data === "set:toggleUnproven") {
+      const next = settings.update({ allowUnproven: !s.allowUnproven });
+      return safeEdit(ctx, renderSettingsMenu(next));
+    }
+    if (data.startsWith("ask:")) {
+      pendingInputField = data.split(":")[1];
+      await ctx.reply(`Kirim nilai baru untuk <b>${escHtml(pendingInputField)}</b> (atau ketik /menu untuk batal):`, { parse_mode: "HTML" });
+    }
+  } catch (e) {
+    console.error("callback handler error:", e?.message ?? e);
+    await ctx.reply(`⚠️ Error: ${escHtml(String(e?.message ?? e).slice(0, 250))}`).catch(() => {});
+  }
+});
+
+bot.on("message:text", async (ctx) => {
+  if (!pendingInputField) return;
+  const field = pendingInputField;
+  pendingInputField = null;
+  const val = ctx.message.text.trim();
+  const patch = {};
+  if (["perSession", "maxPerSession", "dailyBudget"].includes(field)) {
+    if (!/^\d+(?:[.,]\d{1,6})?$/.test(val)) return ctx.reply("Masukkan angka FLOP valid, contoh: 0.6 atau 20");
+    patch[field] = val.replace(",", ".");
+  } else {
+    const n = Number.parseInt(val, 10);
+    if (!Number.isInteger(n) || n <= 0) return ctx.reply("Masukkan bilangan bulat positif.");
+    patch[field] = n;
+  }
+  const next = settings.update(patch);
+  const payload = renderSettingsMenu(next);
+  await ctx.reply(`✅ <b>${escHtml(field)}</b> diperbarui.\n\n${payload.text}`, {
+    parse_mode: "HTML",
+    reply_markup: payload.reply_markup,
+  });
+});
+
+// Auto-start background scanner & recover workers according to saved settings
+const bootSettings = settings.get();
+if (bootSettings.autoScanEnabled) wm.startScannerWorker();
+if (bootSettings.autoRecoverEnabled) wm.startRecoverWorker();
+
+const shutdown = async (sig) => {
+  console.log(`Received ${sig}, shutting down cleanly...`);
+  wm.stopAll();
+  bot.stop();
+  await chain.disconnect().catch(() => {});
+  chain.releaseLock();
+  process.exit(0);
+};
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+
+console.log(`FLOP Telegram Bot started for wallet ${wallet.address} (owner ${OWNER_ID})`);
+await sendAlert(`🟢 <b>FLOP Agent Bot Online</b>\nWallet: <code>${escHtml(wallet.address)}</code>\nAuto-Scan: <b>${bootSettings.autoScanEnabled ? "ON" : "OFF"}</b> | Auto-Recover: <b>${bootSettings.autoRecoverEnabled ? "ON" : "OFF"}</b>`);
+await bot.start();

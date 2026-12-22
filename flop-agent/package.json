@@ -1,0 +1,36 @@
+{
+  "name": "kriptolia-flop-agent",
+  "version": "0.1.24",
+  "description": "Spend FLOP Testnet funds on verified inference from your own wallet: picks the least busy working miner, pays it through a direct compute channel, and refunds stuck channels by itself.",
+  "type": "module",
+  "bin": {
+    "kfa": "./kfa.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kriptolia/flop-agent"
+  },
+  "files": [
+    "kfa.mjs",
+    "lib.mjs",
+    "miners.json",
+    "README.md",
+    "REHBER.md",
+    "GUIDE.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@flop-labs/sdk": "0.18.0",
+    "@polkadot/api": "^17.0.2",
+    "@polkadot/keyring": "^14.0.3",
+    "@polkadot/util": "^14.0.3",
+    "@polkadot/util-crypto": "^14.0.3"
+  }
+}

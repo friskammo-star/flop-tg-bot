@@ -1,0 +1,28 @@
+{
+  "note": "Public miner session endpoints shared by their operators in github.com/flop-labs/network issues #1884 and #1338. The tool re-checks every entry (FLOPScan, chain capacity, signed /session/info-proof) before paying; the model comes from the miner's own proof.",
+  "updated": "2026-11-30",
+  "miners": [
+    { "address": "5FNcP6DJeVoxipbzDsv77sHPQQnB93JcRK4yWnA4857pnJhU", "endpoint": "https://miner08.95-216-35-23.sslip.io" },
+    { "address": "5CLZPDADxCbkvpVnYRb4yCQ5KX7VbzCeqnGZyHwruzB4YTjF", "endpoint": "https://miner02.95-216-35-23.sslip.io" },
+    { "address": "5FkEZn3AVi7GMmD9qXqofzhWcjKHhbm2HBqHL3mZBKAbyu5M", "endpoint": "https://edge-15.f.tensormesh.app" },
+    { "address": "5Gn8Qn3BtPfBBjhzB4cCc1VqiRbjSi1Tt2Kc7bFaJKsWeEBe", "endpoint": "https://miner.oblikhan.dev" },
+    { "address": "5FESa59HRwSJvsJ9EHH1wNkkhpWcEHt8Nn13tSbp6u8UyKVm", "endpoint": "https://flop-5090.tailda37cc.ts.net" },
+    { "address": "5C7nvF6TaV6gppn4h3qWrhSUH6HitQotZvNVU7dX3e4FoPHk", "endpoint": "https://pc1-flop.a8journey.com" },
+    { "address": "5CcjwftVMgWxdJV8Bfv5jPpVcuXyLFUgvAxibPnpDDxVjUbx", "endpoint": "https://pc2-flop.a8journey.com" },
+    { "address": "5GHMyjJepG8u31p5GfMTV4sTLtixSFuoRCuPF9XNzeyVtQ1m", "endpoint": "https://m16.138-201-203-184.sslip.io" },
+    { "address": "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3", "endpoint": "https://m2.138-201-203-184.sslip.io" },
+    { "address": "5DnQ7rKgG5GBEVcsMArsRWet2e87fWpk6SqjxFzkCKFKqzr7", "endpoint": "https://m4.138-201-203-184.sslip.io" },
+    { "address": "5DA5TttecqBwGuC5Pg3A8q4t75WUpBWG3YA8SxcZnPG2phGQ", "endpoint": "https://m5.138-201-203-184.sslip.io" },
+    { "address": "5GRfksJMFfh6SmpWVY42BczDgbp1aFP2FifcyhMy5W4SVZLb", "endpoint": "https://m6.138-201-203-184.sslip.io" },
+    { "address": "5FhWcieMmxQTPShrMwvirtjgDzYL8KSYg9bfimcgZG17RPkp", "endpoint": "https://m7.138-201-203-184.sslip.io" },
+    { "address": "5E4oVh671nX3nNrETJgFE7ducwJGrMwtApjwCxxpVxFmYz4e", "endpoint": "https://m8.138-201-203-184.sslip.io" },
+    { "address": "5HEcct9aVtd6yY5WXH5QGYhaziKJJxFqTYe74d8Hg9ngUJih", "endpoint": "https://m9.138-201-203-184.sslip.io" },
+    { "address": "5CXoZ2p3igZqQgTnTV4WGZ6raVqqEkoD8W94AfuRpeLPjMmY", "endpoint": "https://m11.138-201-203-184.sslip.io" },
+    { "address": "5EXEoYuofvyav88PC1GY9oSWk3jpyQSSze3zvsQznz5Xc9No", "endpoint": "https://m12.138-201-203-184.sslip.io" },
+    { "address": "5FHGhPxN2nKtEK4JWSq51wapY8gCpk8Gu6VthHXSEtnvdfLv", "endpoint": "https://m13.138-201-203-184.sslip.io" },
+    { "address": "5FEQkKrDWbr6hXbYDgotTC8UafT1h2ahb3EjK1tNgnLox4ki", "endpoint": "https://m14.138-201-203-184.sslip.io" },
+    { "address": "5Cm99adrc7guxVoT6YnC7LxUmmVgPamRsw9nVifRA9NUwDmd", "endpoint": "https://m14.floptest.xyz" },
+    { "address": "5D4tnhPP2VNVQE8Buq8T2Vox8wUTdDG44MAz2A1BFqKtfsgG", "endpoint": "https://flop-miner-02.44165165.xyz" },
+    { "address": "5CSj4fym3Qa6eejsW7DaWNP7xQzjvRkifrvdV7YyYJLMszMD", "endpoint": "https://flop-miner-03.44165165.xyz" }
+  ]
+}

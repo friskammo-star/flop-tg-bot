@@ -1,0 +1,22 @@
+{
+  "name": "flop-tg-bot",
+  "version": "1.0.0",
+  "description": "Telegram Bot control plane for Kriptolia FLOP Agent with multi-worker coordination, faucet retry loop, GitHub HTML miner scanner, auto-recover, and safe wallet backup.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/bot.mjs",
+    "test": "node --test test/*.test.mjs",
+    "pm2:start": "npx pm2 start ecosystem.config.cjs",
+    "pm2:stop": "npx pm2 stop flop-tg-bot",
+    "pm2:restart": "npx pm2 restart flop-tg-bot",
+    "pm2:logs": "npx pm2 logs flop-tg-bot --lines 50",
+    "pm2:status": "npx pm2 status"
+  },
+  "dependencies": {
+    "grammy": "^1.35.0",
+    "pm2": "^5.4.3"
+  }
+}
