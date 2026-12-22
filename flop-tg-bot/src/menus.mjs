@@ -44,12 +44,13 @@ export function renderNoWalletMenu() {
   };
 }
 
-export function renderMainMenu(wallet, workers, journalSummary = null) {
+export function renderMainMenu(wallet, workers, journalSummary = null, walletLabel = null) {
   if (!wallet) return renderNoWalletMenu();
   const running = workers.filter((w) => w.running).map((w) => w.label);
+  const labelText = walletLabel && walletLabel !== wallet.short ? `<b>${escHtml(walletLabel)}</b> ` : "";
   const lines = [
     "🤖 <b>FLOP Agent Control Bot</b>",
-    `Wallet: <code>${escHtml(shortAddr(wallet.address))}</code>`,
+    `Wallet: ${labelText}<code>${escHtml(shortAddr(wallet.address))}</code>`,
     `Worker aktif: <b>${escHtml(running.length > 0 ? running.join(", ") : "tidak ada")}</b>`,
   ];
   if (journalSummary) {
@@ -270,17 +271,23 @@ export function renderWorkersMenu(wm, settings) {
   return { text: lines.join("\n"), reply_markup: kb };
 }
 
-export function renderBackupMenu(wallet, walletList = []) {
+export function renderBackupMenu(wallet, walletList = [], activeLabel = null) {
+  const displayLabel = activeLabel && activeLabel !== wallet.short ? `<b>${escHtml(activeLabel)}</b> · ` : "";
   const lines = [
     "👛 <b>Menu Wallet &amp; Backup</b>",
-    `Wallet aktif: <code>${escHtml(wallet.address)}</code>`,
+    `Wallet aktif: ${displayLabel}<code>${escHtml(wallet.address)}</code>`,
     `Total wallet tersimpan: <b>${Math.max(1, walletList.length)}</b>`,
     "",
+    "• <b>Overview Semua Wallet:</b> lihat saldo, status settled/pending, dan compute semua wallet dalam 1 layar.",
+    "• <b>Rename Wallet:</b> beri nama/label agar mudah dibedakan.",
     "• <b>Create New Wallet:</b> buat wallet <code>sr25519</code> baru (mnemonic 12 kata + password acak kuat, disimpan <code>0600</code>).",
     "• <b>Kirim Keystore JSON:</b> file terenkripsi (aman, tanpa password).",
     "• <b>Export Mnemonic &amp; Password:</b> butuh konfirmasi 2 langkah, pesan otomatis <b>dihapus dalam 60 detik</b>.",
   ];
   const kb = new InlineKeyboard()
+    .text(`📋 Overview (${Math.max(1, walletList.length)})`, "wallet:overview")
+    .text("🏷 Rename Active", "wallet:rename:ask")
+    .row()
     .text("➕ Create New Wallet", "wallet:create:ask");
   if (walletList.length > 1) {
     kb.text(`🔄 Switch (${walletList.length})`, "wallet:list");
@@ -311,20 +318,52 @@ export function renderCreateWalletConfirm(hasExistingWallet = true) {
   return { text: lines.join("\n"), reply_markup: kb };
 }
 
-export function renderWalletListMenu(walletList, activeFile) {
+export function renderWalletListMenu(walletList, activeFile, balancesByAddr = null, journalsByAddr = null) {
   const lines = [
-    "🔄 <b>Pilih Wallet Aktif</b>",
-    "",
-    "Beralih wallet akan menghentikan worker yang sedang berjalan dan memutus koneksi RPC lama dengan aman.",
+    "📋 <b>Ringkasan &amp; Pilih Wallet Aktif</b>",
     "",
   ];
+  let totalBalance = 0n;
+  let hasAnyBalance = false;
+  let totalSettled = 0;
+  let totalPending = 0;
+  let totalGn = 0n;
+
   const kb = new InlineKeyboard();
   for (const w of walletList) {
     const isActive = w.file === activeFile;
-    const label = `${isActive ? "✅" : "⚪"} ${shortAddr(w.address ?? w.short)}`;
-    lines.push(`${isActive ? "✅" : "⚪"} <code>${escHtml(w.address ?? w.file)}</code>`);
-    kb.text(label, isActive ? "menu:backup" : `wallet:switch:${w.short}`).row();
+    const badge = isActive ? "✅" : "⚪";
+    const bal = w.address && balancesByAddr?.has(w.address) ? balancesByAddr.get(w.address) : undefined;
+    const balText = typeof bal === "bigint" ? `${formatFlop(bal, 4)} FLOP` : bal === null ? "?" : "…";
+    if (typeof bal === "bigint") {
+      totalBalance += bal;
+      hasAnyBalance = true;
+    }
+    const j = w.address && journalsByAddr?.has(w.address) ? journalsByAddr.get(w.address) : null;
+    if (j) {
+      totalSettled += j.settledCount;
+      totalPending += j.pendingCount;
+      totalGn += j.totalGn;
+    }
+    const unlockBadge = j && j.paidSinceGrant >= MIN_SETTLED_FOR_FAUCET_UNLOCK ? " · 🚰OK" : "";
+    const jText = j ? `settled <b>${j.settledCount}</b> · pend <b>${j.pendingCount}</b> · ${escHtml(j.totalGn.toString())} G_n${unlockBadge}` : "belum ada journal";
+    lines.push(
+      `${badge} <b>${escHtml(w.label ?? w.short)}</b> · <code>${escHtml(shortAddr(w.address ?? w.file))}</code>`,
+      `   Saldo: <b>${escHtml(balText)}</b> | ${jText}`
+    );
+    kb.text(`${badge} ${w.label && w.label !== w.short ? w.label : shortAddr(w.address ?? w.short)}`, isActive ? "menu:backup" : `wallet:switch:${w.short}`).row();
   }
+
+  lines.push(
+    "",
+    "<b>Total Semua Wallet:</b>",
+    `• Wallet: <b>${walletList.length}</b> | Saldo: <b>${hasAnyBalance ? `${escHtml(formatFlop(totalBalance, 4))} FLOP` : "?"}</b>`,
+    `• Settled: <b>${totalSettled}</b> | Pending: <b>${totalPending}</b> | Compute: <b>${escHtml(totalGn.toString())} G_n</b>`,
+    "",
+    "<i>Beralih wallet akan menghentikan worker yang sedang berjalan dan memutus koneksi RPC lama dengan aman.</i>"
+  );
+
+  kb.text("🔄 Refresh", "wallet:overview").text("🏷 Rename Active", "wallet:rename:ask").row();
   kb.text("➕ Create New Wallet", "wallet:create:ask").text("⬅️ Back", "menu:backup");
   return { text: lines.join("\n"), reply_markup: kb };
 }

@@ -9,6 +9,9 @@ import {
   listWalletFiles,
   loadActiveWallet,
   loadWalletByFile,
+  sanitizeWalletLabel,
+  getWalletLabel,
+  setWalletLabel,
   HARD_MAX_PARALLEL,
   HARD_MAX_FEE_MULTIPLIER,
 } from "../src/config.mjs";
@@ -166,16 +169,44 @@ test("createNewWallet creates, persists, lists, loads, and switches sr25519 wall
     const list = listWalletFiles(dir);
     assert.equal(list.length, 2);
 
+    const store = createSettingsStore(dir);
+    assert.equal(sanitizeWalletLabel("  Wallet\nSatu  "), "Wallet Satu");
+    assert.equal(sanitizeWalletLabel("A".repeat(40)).length, 24);
+    const s1 = setWalletLabel(store, w1.file, "Utama");
+    const s2 = setWalletLabel(store, w2.file, "Cadangan");
+    assert.equal(getWalletLabel(s1, w1.file), "Utama");
+    assert.equal(getWalletLabel(s2, w2.file), "Cadangan");
+
+    const labeledList = listWalletFiles(dir, s2);
+    assert.equal(labeledList.find((w) => w.file === w1.file).label, "Utama");
+    assert.equal(labeledList.find((w) => w.file === w2.file).label, "Cadangan");
+    assert.ok(labeledList.every((w) => typeof w.createdAt === "string"));
+
     const loaded = await loadWalletByFile(w2.short, dir);
     assert.equal(loaded.address, w2.address);
 
     const preferred = await loadActiveWallet(dir, w2.file);
     assert.equal(preferred.address, w2.address);
 
-    const backupMenu = renderBackupMenu(w1, list);
+    const backupMenu = renderBackupMenu(w1, labeledList, "Utama");
+    assert.match(backupMenu.text, /Utama/);
     assert.match(backupMenu.text, /Create New Wallet/);
-    const switchMenu = renderWalletListMenu(list, w1.file);
-    assert.match(switchMenu.text, /Pilih Wallet Aktif/);
+
+    const balances = new Map([
+      [w1.address, 12000000000000000000n],
+      [w2.address, 3500000000000000000n],
+    ]);
+    const journals = new Map([
+      [w1.address, { settledCount: 2, pendingCount: 1, totalGn: 4696n, paidSinceGrant: 510000000000000000n }],
+      [w2.address, { settledCount: 0, pendingCount: 0, totalGn: 0n, paidSinceGrant: 0n }],
+    ]);
+    const switchMenu = renderWalletListMenu(labeledList, w1.file, balances, journals);
+    assert.match(switchMenu.text, /Ringkasan/);
+    assert.match(switchMenu.text, /Utama/);
+    assert.match(switchMenu.text, /Cadangan/);
+    assert.match(switchMenu.text, /15\.5000 FLOP/);
+    assert.match(switchMenu.text, /4696 G_n/);
+    assert.match(switchMenu.text, /🚰OK/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

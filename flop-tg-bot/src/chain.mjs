@@ -230,6 +230,25 @@ export class ChainHub {
     return free > frozen ? free - frozen : 0n;
   }
 
+  async fetchBalancesForAddresses(addresses) {
+    const out = new Map();
+    const uniq = [...new Set(addresses.filter(Boolean))];
+    if (uniq.length === 0) return out;
+    const client = await this.ensureClient();
+    const accounts = await client.api.query.system.account.multi(uniq);
+    for (let i = 0; i < uniq.length; i++) {
+      try {
+        const acc = accounts[i];
+        const free = BigInt(acc.data.free.toString());
+        const frozen = acc.data.frozen === undefined ? 0n : BigInt(acc.data.frozen.toString());
+        out.set(uniq[i], free > frozen ? free - frozen : 0n);
+      } catch {
+        out.set(uniq[i], null);
+      }
+    }
+    return out;
+  }
+
   async feeMultiplierNow() {
     const client = await this.ensureClient();
     try {

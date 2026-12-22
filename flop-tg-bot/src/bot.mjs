@@ -9,9 +9,11 @@ import {
   loadWalletByFile,
   listWalletFiles,
   createNewWallet,
+  getWalletLabel,
+  setWalletLabel,
   getStateDir,
 } from "./config.mjs";
-import { ChainHub } from "./chain.mjs";
+import { ChainHub, JournalStore } from "./chain.mjs";
 import { WorkerManager } from "./workers.mjs";
 import { rankLiveMiners } from "./scanner.mjs";
 import {
@@ -155,9 +157,33 @@ async function safeEdit(ctx, payload) {
   }
 }
 
+const activeLabelOf = () => (wallet ? getWalletLabel(settings.get(), wallet.file, wallet.short) : null);
+
+async function buildWalletsOverview() {
+  const s = settings.get();
+  const list = listWalletFiles(stateDir, s);
+  const addrs = list.map((w) => w.address).filter(Boolean);
+  let balances = new Map();
+  try {
+    balances = await chain.fetchBalancesForAddresses(addrs);
+  } catch {
+    for (const a of addrs) balances.set(a, null);
+  }
+  const journals = new Map();
+  for (const w of list) {
+    if (!w.address) continue;
+    try {
+      const store = w.address === wallet.address ? chain.journal : new JournalStore(w.address, stateDir);
+      const lastGrant = w.address === wallet.address ? s.lastGrantAt : null;
+      journals.set(w.address, store.getSummary(lastGrant));
+    } catch { /* ignore */ }
+  }
+  return renderWalletListMenu(list, wallet.file, balances, journals);
+}
+
 function sendMain(ctx, edit = false) {
   const payload = wallet && wm
-    ? renderMainMenu(wallet, wm.getAllSnapshots(), chain.journal.getSummary(settings.get().lastGrantAt))
+    ? renderMainMenu(wallet, wm.getAllSnapshots(), chain.journal.getSummary(settings.get().lastGrantAt), activeLabelOf())
     : renderNoWalletMenu();
   if (edit) return safeEdit(ctx, payload);
   return ctx.reply(payload.text, { parse_mode: "HTML", reply_markup: payload.reply_markup });
@@ -176,7 +202,13 @@ bot.command("status", async (ctx) => {
 
 bot.command("wallet", async (ctx) => {
   if (!wallet) return sendMain(ctx, false);
-  const payload = renderBackupMenu(wallet, listWalletFiles(stateDir));
+  const payload = renderBackupMenu(wallet, listWalletFiles(stateDir, settings.get()), activeLabelOf());
+  await ctx.reply(payload.text, { parse_mode: "HTML", reply_markup: payload.reply_markup });
+});
+
+bot.command("wallets", async (ctx) => {
+  if (!wallet || !chain) return sendMain(ctx, false);
+  const payload = await buildWalletsOverview();
   await ctx.reply(payload.text, { parse_mode: "HTML", reply_markup: payload.reply_markup });
 });
 
@@ -241,8 +273,17 @@ bot.on("callback_query:data", async (ctx) => {
       return sendMain(ctx, true);
     }
 
-    if (data === "wallet:list") {
-      return safeEdit(ctx, renderWalletListMenu(listWalletFiles(stateDir), wallet.file));
+    if (data === "wallet:list" || data === "wallet:overview") {
+      await ctx.editMessageText("📋 Mengambil saldo &amp; journal semua wallet...", { parse_mode: "HTML" }).catch(() => {});
+      return safeEdit(ctx, await buildWalletsOverview());
+    }
+    if (data === "wallet:rename:ask") {
+      pendingInputField = { type: "renameWallet", file: wallet.file };
+      const curLabel = activeLabelOf();
+      return ctx.reply(
+        `🏷 Kirim nama/label baru untuk wallet <code>${escHtml(wallet.address)}</code> (saat ini: <b>${escHtml(curLabel)}</b>, maks 24 karakter, kirim <code>-</code> untuk hapus label, atau /menu untuk batal):`,
+        { parse_mode: "HTML" }
+      );
     }
     if (data.startsWith("wallet:switch:")) {
       const targetShort = data.slice("wallet:switch:".length);
@@ -253,9 +294,10 @@ bot.on("callback_query:data", async (ctx) => {
       wallet = nextWallet;
       wm.lastRanked = null;
       settings.update({ activeWalletFile: nextWallet.file, lastGrantAt: null });
+      const label = activeLabelOf();
       const sum = chain.journal.getSummary(null);
-      await ctx.reply(`🔄 Wallet aktif diganti ke:\n<code>${escHtml(wallet.address)}</code>`, { parse_mode: "HTML" });
-      return safeEdit(ctx, renderMainMenu(wallet, wm.getAllSnapshots(), sum));
+      await ctx.reply(`🔄 Wallet aktif diganti ke <b>${escHtml(label)}</b>:\n<code>${escHtml(wallet.address)}</code>`, { parse_mode: "HTML" });
+      return safeEdit(ctx, renderMainMenu(wallet, wm.getAllSnapshots(), sum, label));
     }
 
     if (data === "menu:claim") return safeEdit(ctx, renderClaimMenu(wm, s));
@@ -264,7 +306,7 @@ bot.on("callback_query:data", async (ctx) => {
     if (data === "menu:miners") return safeEdit(ctx, renderMinersMenu(wm));
     if (data === "menu:recover") return safeEdit(ctx, renderRecoverMenu(wm, s));
     if (data === "menu:workers") return safeEdit(ctx, renderWorkersMenu(wm, s));
-    if (data === "menu:backup") return safeEdit(ctx, renderBackupMenu(wallet, listWalletFiles(stateDir)));
+    if (data === "menu:backup") return safeEdit(ctx, renderBackupMenu(wallet, listWalletFiles(stateDir, s), activeLabelOf()));
     if (data === "menu:settings") return safeEdit(ctx, renderSettingsMenu(s));
 
     // Claim actions
@@ -397,7 +439,7 @@ bot.on("callback_query:data", async (ctx) => {
       setTimeout(() => {
         bot.api.deleteMessage(OWNER_ID, msg.message_id).catch(() => {});
       }, 60000).unref?.();
-      return safeEdit(ctx, renderBackupMenu(wallet, listWalletFiles(stateDir)));
+      return safeEdit(ctx, renderBackupMenu(wallet, listWalletFiles(stateDir, settings.get()), activeLabelOf()));
     }
 
     // Settings quick toggles
@@ -434,6 +476,18 @@ bot.on("message:text", async (ctx) => {
   const field = pendingInputField;
   pendingInputField = null;
   const val = ctx.message.text.trim();
+
+  if (field && typeof field === "object" && field.type === "renameWallet") {
+    const newLabel = val === "-" ? "" : val;
+    const nextSettings = setWalletLabel(settings, field.file, newLabel);
+    const savedLabel = getWalletLabel(nextSettings, field.file, wallet?.short);
+    const payload = renderBackupMenu(wallet, listWalletFiles(stateDir, nextSettings), savedLabel);
+    return ctx.reply(`✅ Label wallet diperbarui menjadi <b>${escHtml(savedLabel)}</b>.\n\n${payload.text}`, {
+      parse_mode: "HTML",
+      reply_markup: payload.reply_markup,
+    });
+  }
+
   const patch = {};
   if (["perSession", "maxPerSession", "dailyBudget"].includes(field)) {
     if (!/^\d+(?:[.,]\d{1,6})?$/.test(val)) return ctx.reply("Masukkan angka FLOP valid, contoh: 0.6 atau 20");

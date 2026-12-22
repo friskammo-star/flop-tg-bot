@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS = {
   lang: "en",
   lastGrantAt: null,            // ISO timestamp of last faucet grant (for auto-detect unlock)
   activeWalletFile: null,       // Basename of selected flop-wallet-*.json
+  walletLabels: {},             // Map: flop-wallet-XXXX.json -> user-friendly label (max 24 chars)
 };
 
 export const HARD_MAX_PARALLEL = 5;
@@ -105,6 +106,9 @@ export function createSettingsStore(stateDir = getStateDir()) {
     data.inputTokens = Math.min(HARD_MAX_INPUT_TOKENS, Math.max(0, Math.round(Number(data.inputTokens) || 0)));
     data.turns = Math.min(HARD_MAX_TURNS, Math.max(2, Math.round(Number(data.turns) || 5)));
     if (!["short", "csv", "long"].includes(data.defaultSpendMode)) data.defaultSpendMode = "csv";
+    if (!data.walletLabels || typeof data.walletLabels !== "object" || Array.isArray(data.walletLabels)) {
+      data.walletLabels = {};
+    }
     save();
     return get();
   };
@@ -112,24 +116,53 @@ export function createSettingsStore(stateDir = getStateDir()) {
   return { file, get, update, save };
 }
 
-export function listWalletFiles(stateDir = getStateDir()) {
+export function sanitizeWalletLabel(label) {
+  const clean = String(label ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
+  return clean;
+}
+
+export function getWalletLabel(settings, file, fallback = null) {
+  const raw = settings?.walletLabels?.[file];
+  const clean = sanitizeWalletLabel(raw);
+  return clean || fallback || String(file ?? "").replace(/^flop-wallet-/, "").replace(/\.json$/, "");
+}
+
+export function setWalletLabel(settingsStore, file, label) {
+  const current = settingsStore.get();
+  const labels = { ...(current.walletLabels && typeof current.walletLabels === "object" ? current.walletLabels : {}) };
+  const clean = sanitizeWalletLabel(label);
+  if (clean) labels[file] = clean;
+  else delete labels[file];
+  return settingsStore.update({ walletLabels: labels });
+}
+
+export function listWalletFiles(stateDir = getStateDir(), settings = null) {
   if (!existsSync(stateDir)) return [];
   const files = readdirSync(stateDir).filter((f) => /^flop-wallet-.*\.json$/.test(f)).sort();
   return files.map((file) => {
     const keystorePath = join(stateDir, file);
     const short = file.replace(/^flop-wallet-/, "").replace(/\.json$/, "");
     const backupCandidate = join(stateDir, `wallet-backup-${short}.json`);
+    const hasBackup = existsSync(backupCandidate);
     let address = null;
+    let createdAt = null;
     try {
       address = JSON.parse(readFileSync(keystorePath, "utf8"))?.address ?? null;
     } catch { /* ignore */ }
+    if (hasBackup) {
+      try {
+        createdAt = JSON.parse(readFileSync(backupCandidate, "utf8"))?.createdAt ?? null;
+      } catch { /* ignore */ }
+    }
     return {
       file,
       short,
+      label: getWalletLabel(settings, file, short),
       address,
       keystorePath,
-      backupPath: existsSync(backupCandidate) ? backupCandidate : null,
-      hasBackup: existsSync(backupCandidate),
+      backupPath: hasBackup ? backupCandidate : null,
+      hasBackup,
+      createdAt,
     };
   });
 }

@@ -5,6 +5,8 @@
 **/.env
 **/.env.*
 !**/.env.example
+*.conf
+**/*.conf
 
 # Wallets, keys, journals & runtime state
 flop-wallet-*.json
