@@ -24,11 +24,28 @@ export function mainMenuKeyboard() {
     .text("🔄 Recover", "menu:recover")
     .text("🤖 Workers / Auto-Pilot", "menu:workers")
     .row()
-    .text("🔐 Backup Wallet", "menu:backup")
+    .text("👛 Wallet & Backup", "menu:backup")
     .text("⚙️ Settings", "menu:settings");
 }
 
+export function renderNoWalletMenu() {
+  const kb = new InlineKeyboard()
+    .text("➕ Create New Wallet", "wallet:create:ask");
+  return {
+    text: [
+      "🤖 <b>FLOP Agent Control Bot</b>",
+      "",
+      "Belum ada file wallet (<code>flop-wallet-*.json</code>) di VPS ini.",
+      "Tekan tombol di bawah untuk membuat wallet <code>sr25519</code> baru langsung dari Telegram.",
+      "",
+      "<i>Catatan: aturan FLOP Testnet menghitung beberapa wallet milik 1 orang sebagai 1 peserta.</i>",
+    ].join("\n"),
+    reply_markup: kb,
+  };
+}
+
 export function renderMainMenu(wallet, workers, journalSummary = null) {
+  if (!wallet) return renderNoWalletMenu();
   const running = workers.filter((w) => w.running).map((w) => w.label);
   const lines = [
     "🤖 <b>FLOP Agent Control Bot</b>",
@@ -253,20 +270,62 @@ export function renderWorkersMenu(wm, settings) {
   return { text: lines.join("\n"), reply_markup: kb };
 }
 
-export function renderBackupMenu(wallet) {
+export function renderBackupMenu(wallet, walletList = []) {
   const lines = [
-    "🔐 <b>Menu Backup Wallet</b>",
-    `Wallet: <code>${escHtml(wallet.address)}</code>`,
+    "👛 <b>Menu Wallet &amp; Backup</b>",
+    `Wallet aktif: <code>${escHtml(wallet.address)}</code>`,
+    `Total wallet tersimpan: <b>${Math.max(1, walletList.length)}</b>`,
     "",
+    "• <b>Create New Wallet:</b> buat wallet <code>sr25519</code> baru (mnemonic 12 kata + password acak kuat, disimpan <code>0600</code>).",
     "• <b>Kirim Keystore JSON:</b> file terenkripsi (aman, tanpa password).",
     "• <b>Export Mnemonic &amp; Password:</b> butuh konfirmasi 2 langkah, pesan otomatis <b>dihapus dalam 60 detik</b>.",
   ];
   const kb = new InlineKeyboard()
+    .text("➕ Create New Wallet", "wallet:create:ask");
+  if (walletList.length > 1) {
+    kb.text(`🔄 Switch (${walletList.length})`, "wallet:list");
+  }
+  kb.row()
     .text("📦 Kirim Keystore JSON", "backup:keystore")
     .row()
     .text("⚠️ Export Mnemonic/Password", "backup:secrets:ask")
     .row()
     .text("⬅️ Menu", "menu:main");
+  return { text: lines.join("\n"), reply_markup: kb };
+}
+
+export function renderCreateWalletConfirm(hasExistingWallet = true) {
+  const lines = [
+    "➕ <b>Konfirmasi Buat Wallet Baru</b>",
+    "",
+    "Bot akan membuat wallet <code>sr25519</code> (SS58 format 42) baru dengan:",
+    "• Mnemonic 12 kata &amp; password acak kuat",
+    "• Disimpan aman di <code>~/.kriptolia-flop-agent/</code> (<code>chmod 600</code>)",
+    "• File keystore JSON dikirim langsung + mnemonic/password tampil sementara (<b>auto-delete 60 detik</b>)",
+    "",
+    "<i>Catatan: aturan FLOP Testnet menghitung beberapa wallet milik 1 orang sebagai 1 peserta.</i>",
+  ];
+  const kb = new InlineKeyboard()
+    .text("✅ Ya, buat wallet baru", "wallet:create:confirm")
+    .text("❌ Batal", hasExistingWallet ? "menu:backup" : "menu:main");
+  return { text: lines.join("\n"), reply_markup: kb };
+}
+
+export function renderWalletListMenu(walletList, activeFile) {
+  const lines = [
+    "🔄 <b>Pilih Wallet Aktif</b>",
+    "",
+    "Beralih wallet akan menghentikan worker yang sedang berjalan dan memutus koneksi RPC lama dengan aman.",
+    "",
+  ];
+  const kb = new InlineKeyboard();
+  for (const w of walletList) {
+    const isActive = w.file === activeFile;
+    const label = `${isActive ? "✅" : "⚪"} ${shortAddr(w.address ?? w.short)}`;
+    lines.push(`${isActive ? "✅" : "⚪"} <code>${escHtml(w.address ?? w.file)}</code>`);
+    kb.text(label, isActive ? "menu:backup" : `wallet:switch:${w.short}`).row();
+  }
+  kb.text("➕ Create New Wallet", "wallet:create:ask").text("⬅️ Back", "menu:backup");
   return { text: lines.join("\n"), reply_markup: kb };
 }
 

@@ -3,10 +3,26 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSettingsStore, HARD_MAX_PARALLEL, HARD_MAX_FEE_MULTIPLIER } from "../src/config.mjs";
+import {
+  createSettingsStore,
+  createNewWallet,
+  listWalletFiles,
+  loadActiveWallet,
+  loadWalletByFile,
+  HARD_MAX_PARALLEL,
+  HARD_MAX_FEE_MULTIPLIER,
+} from "../src/config.mjs";
 import { AsyncMutex, JournalStore } from "../src/chain.mjs";
 import { MinerReservationSet } from "../src/workers.mjs";
-import { mainMenuKeyboard, renderSettingsMenu, nextRpc } from "../src/menus.mjs";
+import {
+  mainMenuKeyboard,
+  renderNoWalletMenu,
+  renderCreateWalletConfirm,
+  renderWalletListMenu,
+  renderBackupMenu,
+  renderSettingsMenu,
+  nextRpc,
+} from "../src/menus.mjs";
 
 test("settings store persists and clamps guardrails", () => {
   const dir = mkdtempSync(join(tmpdir(), "flop-bot-test-"));
@@ -128,4 +144,39 @@ test("menus build keyboards and rotate RPC presets", () => {
   });
   assert.match(view.text, /50x/);
   assert.equal(nextRpc("wss://flop-testnet-rpc.publicnode.com"), "wss://flop-testnet-rpc.rubynodes.io");
+  assert.match(renderNoWalletMenu().text, /Belum ada file wallet/);
+  assert.match(renderCreateWalletConfirm(false).text, /sr25519/);
+});
+
+test("createNewWallet creates, persists, lists, loads, and switches sr25519 wallets", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "flop-bot-w-"));
+  try {
+    // Empty dir returns null instead of throwing
+    assert.equal(await loadActiveWallet(dir), null);
+
+    const w1 = await createNewWallet(dir);
+    assert.equal(w1.type, "sr25519");
+    assert.match(w1.address, /^5[1-9A-HJ-NP-Za-km-z]{47}$/);
+    assert.equal(w1.mnemonic.split(" ").length, 12);
+    assert.equal(w1.hasBackupSecrets, true);
+
+    const w2 = await createNewWallet(dir);
+    assert.notEqual(w1.address, w2.address);
+
+    const list = listWalletFiles(dir);
+    assert.equal(list.length, 2);
+
+    const loaded = await loadWalletByFile(w2.short, dir);
+    assert.equal(loaded.address, w2.address);
+
+    const preferred = await loadActiveWallet(dir, w2.file);
+    assert.equal(preferred.address, w2.address);
+
+    const backupMenu = renderBackupMenu(w1, list);
+    assert.match(backupMenu.text, /Create New Wallet/);
+    const switchMenu = renderWalletListMenu(list, w1.file);
+    assert.match(switchMenu.text, /Pilih Wallet Aktif/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

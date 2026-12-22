@@ -110,16 +110,19 @@ fi
 BOT_TOKEN="$(get_env_val TELEGRAM_BOT_TOKEN)"
 OWNER_ID="$(get_env_val OWNER_TELEGRAM_ID)"
 
-if [ -z "$BOT_TOKEN" ] || [ -z "$OWNER_ID" ] || [ "$HAS_WALLET" -eq 0 ]; then
+if [ -z "$BOT_TOKEN" ] || [ -z "$OWNER_ID" ]; then
   echo ""
   echo "Setup dependency SELESAI, tapi bot belum dijalankan karena data berikut belum lengkap:"
   [ -z "$BOT_TOKEN" ] && echo "  - TELEGRAM_BOT_TOKEN belum diisi di $ENV_FILE"
   [ -z "$OWNER_ID" ] && echo "  - OWNER_TELEGRAM_ID belum diisi di $ENV_FILE"
-  [ "$HAS_WALLET" -eq 0 ] && echo "  - File wallet flop-wallet-*.json belum ada di $DATA_DIR"
   echo ""
   echo "Setelah lengkap, jalankan:"
   echo "  cd \"$BOT_DIR\" && npx pm2 start ecosystem.config.cjs && npx pm2 save"
   exit 0
+fi
+
+if [ "$HAS_WALLET" -eq 0 ]; then
+  echo "    Belum ada wallet di $DATA_DIR — kamu bisa langsung tekan 'Create New Wallet' dari bot Telegram."
 fi
 
 # 7. Jalankan dengan PM2

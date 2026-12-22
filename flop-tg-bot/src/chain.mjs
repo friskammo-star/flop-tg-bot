@@ -181,6 +181,15 @@ export class ChainHub {
     } catch { /* ignore */ }
   }
 
+  async switchWallet(newWallet) {
+    this.releaseLock();
+    await this.disconnect();
+    this.wallet = newWallet;
+    this.journal = new JournalStore(newWallet.address, this.stateDir);
+    this.lockFile = join(this.stateDir, `lock-${newWallet.address}.json`);
+    this.acquireLock();
+  }
+
   rpcCandidates() {
     const preferred = this.settings.get().rpc;
     return [preferred, ...RPC_PRESETS.filter((u) => u !== preferred)];

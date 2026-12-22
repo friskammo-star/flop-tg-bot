@@ -1,10 +1,11 @@
 // src/config.mjs: Environment loader, persistent bot settings (0600), and wallet keystore loader.
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync, readdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keyring } from "../../flop-agent/node_modules/@polkadot/keyring/index.js";
-import { cryptoWaitReady } from "../../flop-agent/node_modules/@polkadot/util-crypto/index.js";
+import { cryptoWaitReady, mnemonicGenerate } from "../../flop-agent/node_modules/@polkadot/util-crypto/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const BOT_ROOT = resolve(HERE, "..");
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS = {
   allowUnproven: false,
   lang: "en",
   lastGrantAt: null,            // ISO timestamp of last faucet grant (for auto-detect unlock)
+  activeWalletFile: null,       // Basename of selected flop-wallet-*.json
 };
 
 export const HARD_MAX_PARALLEL = 5;
@@ -110,45 +112,67 @@ export function createSettingsStore(stateDir = getStateDir()) {
   return { file, get, update, save };
 }
 
-export function discoverWalletFiles(stateDir = getStateDir()) {
-  if (process.env.FLOP_KEYSTORE && existsSync(process.env.FLOP_KEYSTORE)) {
-    const ks = resolve(process.env.FLOP_KEYSTORE);
-    const short = ks.match(/flop-wallet-([A-Za-z0-9]+)\.json$/)?.[1];
-    const backup = short ? join(stateDir, `wallet-backup-${short}.json`) : null;
-    return { keystorePath: ks, backupPath: backup && existsSync(backup) ? backup : null };
-  }
+export function listWalletFiles(stateDir = getStateDir()) {
+  if (!existsSync(stateDir)) return [];
   const files = readdirSync(stateDir).filter((f) => /^flop-wallet-.*\.json$/.test(f)).sort();
-  if (files.length === 0) throw new Error(`No flop-wallet-*.json found in ${stateDir}`);
-  const keystorePath = join(stateDir, files[0]);
-  const short = files[0].replace(/^flop-wallet-/, "").replace(/\.json$/, "");
-  const backupCandidate = join(stateDir, `wallet-backup-${short}.json`);
-  const backupPath = existsSync(backupCandidate) ? backupCandidate : null;
-  return { keystorePath, backupPath };
+  return files.map((file) => {
+    const keystorePath = join(stateDir, file);
+    const short = file.replace(/^flop-wallet-/, "").replace(/\.json$/, "");
+    const backupCandidate = join(stateDir, `wallet-backup-${short}.json`);
+    let address = null;
+    try {
+      address = JSON.parse(readFileSync(keystorePath, "utf8"))?.address ?? null;
+    } catch { /* ignore */ }
+    return {
+      file,
+      short,
+      address,
+      keystorePath,
+      backupPath: existsSync(backupCandidate) ? backupCandidate : null,
+      hasBackup: existsSync(backupCandidate),
+    };
+  });
 }
 
-export async function loadActiveWallet(stateDir = getStateDir()) {
-  await cryptoWaitReady();
-  const { keystorePath, backupPath } = discoverWalletFiles(stateDir);
+export function discoverWalletFiles(stateDir = getStateDir(), preferredFile = null) {
+  if (process.env.FLOP_KEYSTORE && existsSync(process.env.FLOP_KEYSTORE)) {
+    const ks = resolve(process.env.FLOP_KEYSTORE);
+    const file = basename(ks);
+    const short = file.match(/flop-wallet-([A-Za-z0-9]+)\.json$/)?.[1];
+    const backup = short ? join(stateDir, `wallet-backup-${short}.json`) : null;
+    return { file, keystorePath: ks, backupPath: backup && existsSync(backup) ? backup : null };
+  }
+  const all = listWalletFiles(stateDir);
+  if (all.length === 0) return null;
+  const pick = preferredFile ? all.find((w) => w.file === preferredFile || w.short === preferredFile) : null;
+  const chosen = pick ?? all[0];
+  return { file: chosen.file, keystorePath: chosen.keystorePath, backupPath: chosen.backupPath };
+}
+
+function hydrateWallet(file, keystorePath, backupPath) {
   const keystoreJson = JSON.parse(readFileSync(keystorePath, "utf8"));
-  let password = process.env.FLOP_KEY_PASSWORD ?? null;
+  let password = null;
   let backupMeta = null;
-  if (backupPath) {
+  if (backupPath && existsSync(backupPath)) {
     try {
       backupMeta = JSON.parse(readFileSync(backupPath, "utf8"));
-      if (!password && typeof backupMeta.password === "string") password = backupMeta.password;
+      if (typeof backupMeta.password === "string") password = backupMeta.password;
     } catch {
       backupMeta = null;
     }
   }
-  if (!password) throw new Error("FLOP_KEY_PASSWORD is not set and no wallet-backup-*.json password found");
+  if (!password) password = process.env.FLOP_KEY_PASSWORD ?? null;
+  if (!password) throw new Error(`FLOP_KEY_PASSWORD is not set and no backup password found for ${file}`);
   const pair = new Keyring({ ss58Format: 42 }).addFromJson(keystoreJson);
   pair.unlock(password);
   return {
+    file,
+    short: file.replace(/^flop-wallet-/, "").replace(/\.json$/, ""),
     pair,
     address: pair.address,
     type: pair.type,
     keystorePath,
-    backupPath,
+    backupPath: backupPath && existsSync(backupPath) ? backupPath : null,
     hasBackupSecrets: Boolean(backupMeta?.mnemonic && backupMeta?.password),
     readSecrets: () => {
       if (!backupPath || !existsSync(backupPath)) return null;
@@ -156,4 +180,46 @@ export async function loadActiveWallet(stateDir = getStateDir()) {
       return { address: b.address, mnemonic: b.mnemonic ?? null, password: b.password ?? null };
     },
   };
+}
+
+export async function loadWalletByFile(fileOrShort, stateDir = getStateDir()) {
+  await cryptoWaitReady();
+  const all = listWalletFiles(stateDir);
+  const found = all.find((w) => w.file === fileOrShort || w.short === fileOrShort);
+  if (!found) throw new Error(`Wallet not found: ${fileOrShort}`);
+  return hydrateWallet(found.file, found.keystorePath, found.backupPath);
+}
+
+export async function loadActiveWallet(stateDir = getStateDir(), preferredFile = null) {
+  await cryptoWaitReady();
+  const found = discoverWalletFiles(stateDir, preferredFile);
+  if (!found) return null;
+  return hydrateWallet(found.file, found.keystorePath, found.backupPath);
+}
+
+export async function createNewWallet(stateDir = getStateDir(), customPassword = null) {
+  await cryptoWaitReady();
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const mnemonic = mnemonicGenerate(12);
+  const keyring = new Keyring({ type: "sr25519", ss58Format: 42 });
+  const pair = keyring.addFromMnemonic(mnemonic, { name: "flop-agent-wallet" });
+  const password = customPassword || randomBytes(18).toString("base64url");
+  const short = pair.address.slice(0, 8);
+  const file = `flop-wallet-${short}.json`;
+  const keystorePath = join(stateDir, file);
+  const backupPath = join(stateDir, `wallet-backup-${short}.json`);
+
+  writeJsonAtomic(keystorePath, pair.toJson(password));
+  writeJsonAtomic(backupPath, {
+    address: pair.address,
+    type: pair.type,
+    ss58Format: 42,
+    mnemonic,
+    password,
+    keystore: keystorePath,
+    createdAt: new Date().toISOString(),
+  });
+
+  const hydrated = hydrateWallet(file, keystorePath, backupPath);
+  return { ...hydrated, mnemonic, password };
 }

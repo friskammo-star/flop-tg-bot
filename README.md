@@ -8,7 +8,7 @@ Telegram bot control plane for [kriptolia/flop-agent](https://github.com/kriptol
 - **Miner Scanner** — periodic GitHub issue HTML scraper (avoids REST API HTTP 403 rate limits) + live `/session/info-proof`, capacity, and FLOPScan ranking
 - **Auto-Recover** — monitors pending/expired channels and submits `timeout` / `expireForceOpen` / `finalize` when fees are economical
 - **Auto-Pilot** — automated `recover -> claim -> auto-detect spend -> repeat` cycle with fee/budget/failure guardrails
-- **Owner-Only Access & Safe Backup** — single `OWNER_TELEGRAM_ID` whitelist, encrypted keystore download, 2-step secret export with 60s auto-delete
+- **Owner-Only Access & Wallet Management** — single `OWNER_TELEGRAM_ID` whitelist, create new `sr25519` wallets directly in Telegram (even on a fresh VPS with no wallet yet), live wallet switching, encrypted keystore download, 2-step secret export with 60s auto-delete
 - **PM2 Ready** — includes `ecosystem.config.cjs` and idempotent `setup.sh`
 
 ## Quick Deploy
